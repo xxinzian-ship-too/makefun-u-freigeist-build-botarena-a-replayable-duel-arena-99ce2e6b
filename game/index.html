@@ -285,5 +285,210 @@ if(shot==="replay"){screen="replay";replay={a:2,b:3,seed:424242,step:41};}
 else if(shot==="board"){screen="board";}
 else if(shot==="compare"){screen="compare";}
 else if(shot==="live"){screen="live";live.step=17;}
+// ================= added systems: new bots, knockout cup, analytics =================
+// Three more reference bots. Each one is a different answer to the same
+// question the arena asks: how much margin do you leave on the table to
+// make sure the order is yours, and when is passing the winning move?
+BOTS.push(
+ {name:"Endgame",icon:"⏳",desc:"Cheap while orders are plentiful, greedy when the board empties.",
+  fn:s=>{
+    if(s.myCapacity<s.size)return null;
+    const cost=s.cost*s.size;
+    const phase=s.ordersLeft>20?0.12:s.ordersLeft>10?0.34:0.62;
+    // Late on, unspent capacity is worthless: bid to actually fill it.
+    const urgency=s.ordersLeft<=6&&s.myCapacity>=s.size?0.2:0;
+    const bid=Math.round(cost+(s.ceiling-cost)*Math.min(0.85,phase+urgency));
+    return bid>cost&&bid<=s.ceiling?bid:cost+1<=s.ceiling?cost+1:null;
+  }},
+ {name:"Banker",icon:"🏦",desc:"Only plays rich orders; passes thin ceilings without blinking.",
+  fn:s=>{
+    if(s.myCapacity<s.size)return null;
+    const cost=s.cost*s.size,margin=s.ceiling-cost;
+    if(margin<7)return null; // not worth the capacity
+    const bid=cost+Math.max(2,Math.ceil(margin*0.35));
+    return bid<=s.ceiling?bid:null;
+  }},
+ {name:"Sniper",icon:"🎯",desc:"Ignores small orders, steals big ones at cost+1.",
+  fn:s=>{
+    if(s.myCapacity<s.size||s.size<4)return null;
+    const bid=s.cost*s.size+1;
+    return bid<=s.ceiling?bid:null;
+  }},
+ {name:"Mirror",icon:"🪞",desc:"Copies the opponent's average winning margin, shaved by one.",
+  fn:s=>{
+    if(s.myCapacity<s.size)return null;
+    const cost=s.cost*s.size;
+    const oppWins=s.history.filter(h=>h.winnerSeat!==null&&h.winnerSeat!==s.seat);
+    if(!oppWins.length)return cost+3<=s.ceiling?cost+3:null;
+    const avg=oppWins.reduce((sum,h)=>sum+(h.winningBid-h.cost*h.size),0)/oppWins.length;
+    const bid=cost+Math.max(1,Math.round(avg)-1);
+    return bid>cost&&bid<=s.ceiling?bid:null;
+  }});
+SCREENS.push(["cup","🏆 Knockout cup"],["stats","📊 Analytics & Elo"]);
+let cup={seed:20261223};
+let stats={a:2,b:6,seed:1000,count:40};
+
+function playMatch(botX,botY,seed){
+  const duel=runDuel(botX,botY,seed);
+  let winner=duel.winner==="A"?botX:duel.winner==="B"?botY:null;
+  let note="";
+  if(!winner){
+    // A drawn duel still has to send somebody through: replay once on a
+    // derived seed, and if that is level too the higher seed advances.
+    const replay=runDuel(botX,botY,seed+99991);
+    if(replay.winner!=="draw"){
+      winner=replay.winner==="A"?botX:botY;
+      note="drawn, replay "+replay.scoreA+"–"+replay.scoreB;
+    }else{
+      winner=botX;
+      note="drawn twice, higher seed advances";
+    }
+  }
+  return{botX,botY,seed,duel,winner,note};
+}
+function runCup(baseSeed){
+  const entrants=BOTS.slice(0,8);
+  const pairings=[[0,7],[3,4],[2,5],[1,6]]; // classic seeded bracket
+  const quarters=pairings.map(([i,j],m)=>playMatch(entrants[i],entrants[j],baseSeed+m*101));
+  const semis=[0,1].map(m=>playMatch(quarters[m*2].winner,quarters[m*2+1].winner,baseSeed+1000+m*101));
+  const final=playMatch(semis[0].winner,semis[1].winner,baseSeed+2000);
+  return{entrants,quarters,semis,final,champion:final.winner};
+}
+function matchCard(title,match){
+  const d=match.duel;
+  return `<div class="card" style="margin:8px 0">
+    <div class="small">${title} · seed ${match.seed} · hash ${d.hash}</div>
+    <div style="font-size:21px;font-weight:800">
+      ${match.botX.icon} ${match.botX.name} ${d.scoreA} : ${d.scoreB} ${match.botY.name} ${match.botY.icon}
+    </div>
+    <div>→ <b>${match.winner.icon} ${match.winner.name}</b> advances${match.note?" ("+match.note+")":""}</div>
+  </div>`;
+}
+function renderCup(){
+  const result=runCup(cup.seed);
+  app.innerHTML=`<div class="card"><h2 style="margin:0">🏆 Knockout cup — eight bots, single elimination</h2>
+    <div class="small">Seeded bracket (1v8, 4v5, 3v6, 2v7). Every match is a full duel:
+    30 orders, both legs, seats swapped. Change the base seed and the whole cup replays.</div>
+    <div class="row" style="margin-top:10px">
+      <label>Base seed <input id="cupSeed" type="number" value="${cup.seed}" style="width:130px"></label>
+      <button class="act" id="cupRun">▶ Run cup</button>
+      <span class="small">Entrants: ${result.entrants.map(b=>b.icon+" "+b.name).join(" · ")}</span>
+    </div></div>
+    <div class="card" style="text-align:center">
+      <div class="small">CHAMPION</div>
+      <div style="font-size:44px;font-weight:900">${result.champion.icon} ${result.champion.name}</div>
+      <div>won the final ${result.final.duel.scoreA}–${result.final.duel.scoreB} on seed ${result.final.seed}</div>
+    </div>
+    <div class="grid2">
+      <div><h3>Quarter-finals</h3>${result.quarters.map((m,i)=>matchCard("QF"+(i+1),m)).join("")}</div>
+      <div><h3>Semi-finals</h3>${result.semis.map((m,i)=>matchCard("SF"+(i+1),m)).join("")}
+      <h3>Final</h3>${matchCard("FINAL",result.final)}</div>
+    </div>`;
+  $("#cupRun").onclick=()=>{cup.seed=+$("#cupSeed").value||0;render();};
+}
+function sweepPair(botX,botY,firstSeed,count){
+  const out={wins:0,draws:0,losses:0,scoreX:0,scoreY:0,capX:0,capY:0,
+    leg1X:0,leg2X:0,ordersWonX:0,ordersWonY:0,unfilled:0,profits:[]};
+  for(let i=0;i<count;i++){
+    const duel=runDuel(botX,botY,firstSeed+i);
+    if(duel.winner==="A")out.wins++;
+    else if(duel.winner==="draw")out.draws++;
+    else out.losses++;
+    out.scoreX+=duel.scoreA;out.scoreY+=duel.scoreB;
+    const last=duel.log[duel.log.length-1];
+    out.capX+=last.capA;out.capY+=last.capB;
+    for(const entry of duel.log){
+      if(entry.winner==="A"){out.ordersWonX++;out.profits.push(entry.profit);
+        if(entry.leg===0)out.leg1X+=entry.profit;else out.leg2X+=entry.profit;}
+      else if(entry.winner==="B")out.ordersWonY++;
+      else out.unfilled++;
+    }
+  }
+  return out;
+}
+function profitBuckets(profits){
+  const buckets=[0,0,0,0,0];
+  for(const p of profits){
+    if(p<=2)buckets[0]++;else if(p<=4)buckets[1]++;
+    else if(p<=6)buckets[2]++;else if(p<=9)buckets[3]++;else buckets[4]++;
+  }
+  return buckets;
+}
+function eloTable(baseSeed){
+  const ratings=BOTS.map(b=>({bot:b,elo:1500,w:0,d:0,l:0}));
+  for(let i=0;i<BOTS.length;i++)for(let j=i+1;j<BOTS.length;j++){
+    const duel=runDuel(BOTS[i],BOTS[j],baseSeed+i*100+j);
+    const expected=1/(1+Math.pow(10,(ratings[j].elo-ratings[i].elo)/400));
+    const actual=duel.winner==="A"?1:duel.winner==="draw"?0.5:0;
+    const delta=24*(actual-expected);
+    ratings[i].elo+=delta;ratings[j].elo-=delta;
+    if(actual===1){ratings[i].w++;ratings[j].l++;}
+    else if(actual===0.5){ratings[i].d++;ratings[j].d++;}
+    else{ratings[i].l++;ratings[j].w++;}
+  }
+  return ratings.sort((a,b)=>b.elo-a.elo);
+}
+function renderStats(){
+  const botX=BOTS[stats.a],botY=BOTS[stats.b];
+  const sweep=sweepPair(botX,botY,stats.seed,stats.count);
+  const buckets=profitBuckets(sweep.profits);
+  const bucketLabels=["+1–2","+3–4","+5–6","+7–9","+10+"];
+  const bucketMax=Math.max(1,...buckets);
+  const elo=eloTable(stats.seed);
+  const pct=n=>(100*n/stats.count).toFixed(0)+"%";
+  app.innerHTML=`<div class="card"><h2 style="margin:0">📊 Analytics — seed sweeps, profit shape, Elo</h2>
+    <div class="row" style="margin-top:10px">
+      <label>Bot A <select id="statsA">${botOptions(stats.a)}</select></label>
+      <label>Bot B <select id="statsB">${botOptions(stats.b)}</select></label>
+      <label>First seed <input id="statsSeed" type="number" value="${stats.seed}" style="width:120px"></label>
+      <label>Duels <input id="statsCount" type="number" value="${stats.count}" min="5" max="200" style="width:80px"></label>
+      <button class="act" id="statsRun">▶ Sweep</button>
+    </div>
+    <div class="small">Same pairing across ${stats.count} consecutive seeds (${stats.seed}…${stats.seed+stats.count-1}):
+    one duel can be luck, forty are a strategy.</div></div>
+    <div class="vs">
+      <div class="bot botA"><h2>${botX.icon} ${botX.name}</h2>
+        <div class="big">${sweep.wins}W · ${sweep.draws}D · ${sweep.losses}L</div>
+        <div>win rate ${pct(sweep.wins)} · avg score ${(sweep.scoreX/stats.count).toFixed(1)}</div>
+        <div>orders won ${sweep.ordersWonX} · avg capacity left ${(sweep.capX/stats.count).toFixed(1)}</div>
+        <div>profit by leg: seat-priority leg ${sweep.leg1X} · swapped leg ${sweep.leg2X}</div></div>
+      <div class="order"><div class="n">AVG MARGIN / DUEL</div>
+        <div class="sz">${((sweep.scoreX-sweep.scoreY)/stats.count).toFixed(1)}</div>
+        <div>${sweep.unfilled} orders went unfilled<br>across the sweep</div></div>
+      <div class="bot botB"><h2>${botY.icon} ${botY.name}</h2>
+        <div class="big">${sweep.losses}W · ${sweep.draws}D · ${sweep.wins}L</div>
+        <div>win rate ${pct(sweep.losses)} · avg score ${(sweep.scoreY/stats.count).toFixed(1)}</div>
+        <div>orders won ${sweep.ordersWonY} · avg capacity left ${(sweep.capY/stats.count).toFixed(1)}</div>
+        <div>${botY.desc}</div></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h3 style="margin-top:0">${botX.name} winning-profit distribution</h3>
+        ${buckets.map((n,i)=>`<div class="row"><span style="width:52px"><b>${bucketLabels[i]}</b></span>
+          <span class="bar" style="flex:1"><i style="width:${100*n/bucketMax}%"></i></span><b>${n}</b></div>`).join("")}
+        <div class="small">Thin bars on the left mean volume bidding; fat bars on the right mean margin hunting.</div></div>
+      <div class="card"><h3 style="margin-top:0">Elo ladder (round-robin from seed ${stats.seed})</h3>
+        <table><tr><th>#</th><th>Bot</th><th>Elo</th><th>W</th><th>D</th><th>L</th></tr>
+        ${elo.map((r,i)=>`<tr class="${i===0?"cur":""}"><td>${i+1}</td>
+          <td style="text-align:left"><b>${r.bot.icon} ${r.bot.name}</b></td>
+          <td><b>${Math.round(r.elo)}</b></td><td>${r.w}</td><td>${r.d}</td><td>${r.l}</td></tr>`).join("")}
+        </table></div>
+    </div>`;
+  $("#statsRun").onclick=()=>{
+    stats={a:+$("#statsA").value,b:+$("#statsB").value,
+      seed:+$("#statsSeed").value||0,
+      count:Math.min(200,Math.max(5,+$("#statsCount").value||40))};
+    render();
+  };
+}
+// The base render() dispatches through a fixed table, so wrap it: the two
+// new screens are drawn here, everything else delegates to the original.
+const baseRender=render;
+render=function(){
+  if(screen!=="cup"&&screen!=="stats"){baseRender();return;}
+  $("#tabs").innerHTML=SCREENS.map(([id,label])=>
+    `<button data-s="${id}" class="${screen===id?"on":""}">${label}</button>`).join("");
+  document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{screen=b.dataset.s;render();});
+  if(screen==="cup")renderCup();else renderStats();
+};
 render();
 </script></body></html>
